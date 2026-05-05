@@ -1,0 +1,141 @@
+version: '3.8'
+
+services:
+  # ---------------------------------------------------------------------------
+  # O NGINX DESTE ARQUIVO FOI REMOVIDO. USAREMOS O NGINX PROXY MANAGER.
+  # ---------------------------------------------------------------------------
+
+  # ---------------------------------------------------------------------------
+  # APLICAÇÃO WEB (DJANGO DASHBOARD)
+  # Onde sua aplicação principal roda.
+  # ---------------------------------------------------------------------------
+  web:
+    build:
+      context: ./project
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    container_name: assincrono_web # <-- NOME ALTERADO
+    command: ["/app/docker/start_web.sh", "gunicorn", "project.wsgi:application", "--bind", "0.0.0.0:8000"]
+    volumes:
+      - ./project:/app
+      - static_volume:/app/staticfiles
+    # 'expose' é suficiente, não precisamos de 'ports' porque o proxy vai acessar internamente
+    expose:
+      - 8000
+    env_file:
+      - .env
+    depends_on:
+      - db
+      - redis
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # BANCO DE DADOS (POSTGRESQL)
+  # ---------------------------------------------------------------------------
+  db:
+    image: postgres:15-alpine
+    container_name: assincrono_db # <-- NOME ALTERADO
+    volumes:
+      - postgres_data:/var/lib/postgresql/data/
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # REDIS (Message Broker e Cache)
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: assincrono_redis # <-- NOME ALTERADO
+    command: redis-server --save 60 1 --loglevel warning --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    # A porta do Redis não precisa ser exposta publicamente, apenas para os outros containers.
+    # ports:
+    #   - "6379:6379"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # WORKERS ESPECIALIZADOS (PYTHON RQ)
+  # ---------------------------------------------------------------------------
+  worker_high:
+    build:
+      context: ./project
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    container_name: assincrono_worker_high
+    command: python manage.py rqworker high
+    volumes:
+      - ./project:/app
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  worker_default:
+    build:
+      context: ./project
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    container_name: assincrono_worker_default
+    command: python manage.py rqworker default
+    volumes:
+      - ./project:/app
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  worker_low:
+    build:
+      context: ./project
+      args:
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+    container_name: assincrono_worker_low
+    command: python manage.py rqworker low
+    volumes:
+      - ./project:/app
+    env_file:
+      - .env
+    depends_on:
+      - redis
+      - db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+# =============================================================================
+# VOLUMES NOMEADOS
+# =============================================================================
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  static_volume:
+    driver: local
+
+# =============================================================================
+# REDE
+# Conecta todos os serviços à rede externa do Nginx Proxy Manager.
+# =============================================================================
+networks:
+  default:
+    name: nginx-proxy-manager_default
+    external: true
